@@ -157,6 +157,26 @@ def _finalize_html(sb, html: str, ready_marker: str | None) -> str:
     return _wait_for_render(sb, html)
 
 
+def _content_arrived(html: str, ready_marker: str | None) -> bool:
+    """Whether a challenge we believe cleared actually led to content.
+
+    A captcha click can report success while the page is still DataDome's —
+    one the length and marker checks no longer recognise, but that holds none
+    of what the parser needs. Passed on, it fails as "element not found", and
+    ten of those end the run as "the portal changed its page" (immowelt, from
+    2026-12-01). Treated as still blocked, it reaches the caller as
+    BotDetectedError and the wall rules apply. Without a marker there is no
+    way to tell, so the old behaviour stands.
+    """
+    if not ready_marker or ready_marker in html:
+        return True
+    logger.warning(
+        f"Challenge reported cleared, but content marker '{ready_marker}' never "
+        f"appeared ({len(html)} chars) — treating the page as still blocked."
+    )
+    return False
+
+
 def _build_chrome_kwargs(proxy_url: str | None) -> dict:
     """Assemble the sb_cdp.Chrome() kwargs from config with hard-case defaults."""
     incognito = _sb_setting("incognito", True)
@@ -321,7 +341,9 @@ def _fetch_body(
                         f"(method: {used or 'wait-only'})."
                     )
                     html = _finalize_html(sb, html, ready_marker)
-                    break
+                    if _content_arrived(html, ready_marker):
+                        break
+                    continue
 
                 sb.reload(ignore_cache=True)
                 sb.sleep(4)
@@ -329,7 +351,8 @@ def _fetch_body(
                 if not has_bot_detection(html):
                     logger.info(f"Bot detection cleared after reload (attempt {solve_attempt}).")
                     html = _finalize_html(sb, html, ready_marker)
-                    break
+                    if _content_arrived(html, ready_marker):
+                        break
             else:
                 if screenshot_path:
                     _save_screenshot(sb, screenshot_path)

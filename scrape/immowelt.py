@@ -38,6 +38,11 @@ class ImmoweltScraper(BaseScraper):
     MAX_LISTINGS_PER_RUN = 150
     # So the ~30 wall is the ordinary end of most runs, and it ends them green.
     WALL_AFTER_FETCHES_ENDS_GREEN = True
+    # The test id on the <main class="Main"> get_minified_html cuts out. Its job
+    # is the check after a challenge: a captcha click that "clears" onto a page
+    # without it is still DataDome's, and must count as a block rather than as
+    # ten parse failures that end the run red.
+    READY_MARKER = 'aviv.CDP.main'
     # get_image_urls only returns no photos when og:image is present and empty;
     # a moved gallery raises and counts as a parse failure. The streak added only
     # false alarms: 289 photo-less prefab-house ads from one agency (2026-11-01)
