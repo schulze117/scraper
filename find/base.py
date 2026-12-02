@@ -42,9 +42,9 @@ class BaseFinder(ABC):
     # the advertised page count.
     #
     # Both halves guard the same mistake. A parser signals the tail by raising
-    # ResultTailReachedError (immoscout: every entry intact but carrying no
-    # `@creation`), and the honest reading of that is "the dated listings ran
-    # out". The dishonest one is "`@creation` was renamed and every page now
+    # ResultTailReachedError (immoscout: every entry an intact exchange flat or
+    # draft), and the honest reading of that is "the listings we store ran
+    # out". The dishonest one is "a field was renamed and every page now
     # looks like this" — which would end each category on page 1 and record the
     # sweep as COMPLETE, handing reconcile.py permission to deactivate an entire
     # portal. So the run wants to see it three pages running, and not before it

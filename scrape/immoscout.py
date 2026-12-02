@@ -22,7 +22,10 @@ DEACTIVATED_MESSAGES = ["Angebot wurde deaktiviert", "Angebot nicht gefunden"]
 class ImmoscoutScraper(BaseScraper):
     BASE_URL = "https://www.immobilienscout24.de"
 
-    # Only re-scrape when the listing has been modified since last scrape
+    # Only re-scrape when the listing has been modified since last scrape.
+    # Since 2026-12-01 the result list carries no `@modification`, so the finder
+    # no longer learns of edits and this scrapes each listing once. Switching it
+    # off would re-scrape all active listings every 12 h through the one proxy.
     RESCRAPE_ON_MODIFIED_ONLY = True
     # One browser at a time — serial is gentler on the single residential proxy
     # and matches the finder. (max_workers=1 already made it serial; explicit here.)

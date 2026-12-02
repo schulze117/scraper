@@ -50,7 +50,11 @@ SET_NEW_LISTING_DATA_SQL: Composed = SQL(
         ]
     ),
     conflict=SQL(", ").join([Identifier("external_id"), Identifier("source")]),
-    updates=SQL("{0} = EXCLUDED.{0}").format(Identifier("modified_at")),
+    # COALESCE: immoscout's result list stopped carrying dates on 2026-12-01, so
+    # a sighting may bring no modified_at. It must not erase the one we have.
+    updates=SQL("{0} = COALESCE(EXCLUDED.{0}, {1}.{0})").format(
+        Identifier("modified_at"), Identifier("property")
+    ),
 )
 
 SELECT_PROPERTY_IDS_SQL = SQL(

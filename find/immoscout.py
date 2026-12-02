@@ -14,44 +14,55 @@ from .base import BaseFinder, run_finder
 
 config = get_config()
 
-# Everything extract_listing_data needs. An entry missing one of these is skipped,
-# not fatal — IS24 serves the occasional new-build object without @creation.
-REQUIRED_LISTING_KEYS = frozenset({"@id", "@modification", "@creation"})
+# Since 2026-12-01 a result entry carries no dates at all and its id has moved
+# one level down: `@id`, `@creation` and `@modification` used to sit on the
+# entry itself, now only `realEstateId` and `resultlist.realEstate.@id` do. The
+# id is therefore the one thing an entry must have; the dates are read when an
+# entry still brings them and are otherwise left to the database (see
+# extract_listing_data).
+#
+# Exchange flats and drafts are real offers we do not store. They used to be
+# told apart by their missing `@creation`, which every entry now lacks, so they
+# are recognised by their own markers instead.
+UNSTORED_MARKERS = ("tenantNetwork", "draftListing")
+
+def listing_id(entry: Any) -> str | None:
+    """The listing's id, wherever this generation of the JSON keeps it."""
+    if not isinstance(entry, dict):
+        return None
+    real_estate = entry.get("resultlist.realEstate")
+    candidates = (
+        entry.get("@id"),
+        real_estate.get("@id") if isinstance(real_estate, dict) else None,
+        entry.get("realEstateId"),
+    )
+    for candidate in candidates:
+        if candidate not in (None, ""):
+            return str(candidate)
+    return None
+
+def is_unstored_entry(entry: Any) -> bool:
+    """An intact exchange flat or draft: a real offer, but not one we keep."""
+    return (isinstance(entry, dict)
+            and listing_id(entry) is not None
+            and any(_is_truthy(entry.get(k)) for k in UNSTORED_MARKERS))
+
+def _is_truthy(value: Any) -> bool:
+    # The JSON is converted from XML, so booleans arrive as "true"/"false".
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "0")
+    return bool(value)
 
 def has_listing_keys(entry: Any) -> bool:
-    return isinstance(entry, dict) and REQUIRED_LISTING_KEYS <= entry.keys()
-
-# What an entry keeps when it is merely undated rather than broken: its id, its
-# edit date and its body. Only `@creation` is missing.
-TAIL_LISTING_KEYS = frozenset({"@id", "@modification", "resultlist.realEstate"})
-
-def is_undated_entry(entry: Any) -> bool:
-    """A well-formed result entry that simply carries no creation date.
-
-    These are real offers — `tenantNetwork` exchange flats and `draftListing`
-    drafts — and because the crawl sorts newest-first on exactly that date, they
-    all land behind every dated listing. So a page made entirely of them is the
-    end of the result set, not a parser problem. Requiring the rest of the entry
-    to be intact is what keeps this apart from `@creation` being renamed away:
-    a rename leaves the body intact too, but it would strike page 1 as readily as
-    page 300, which is why BaseFinder also demands depth before believing this.
-    """
-    return (isinstance(entry, dict)
-            and "@creation" not in entry
-            and TAIL_LISTING_KEYS <= entry.keys())
+    return listing_id(entry) is not None and not is_unstored_entry(entry)
 
 def tail_markers(entries: list[Any]) -> str:
-    """Which undated kinds this page held — logged, never used as the condition.
-
-    `tenantNetwork` and `draftListing` are the two we have seen. Reading them out
-    means a third kind shows up in the logs the day it appears, without the
-    detection depending on a list we would have to keep current.
-    """
+    """Which unstored kinds this page held — logged, never used as the condition."""
     counts: dict[str, int] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        kind = next((k for k in ("tenantNetwork", "draftListing", "project") if entry.get(k)), "untagged")
+        kind = next((k for k in (*UNSTORED_MARKERS, "project") if _is_truthy(entry.get(k))), "untagged")
         counts[kind] = counts.get(kind, 0) + 1
     return ", ".join(f"{n}x {k}" for k, n in sorted(counts.items()))
 
@@ -73,19 +84,31 @@ def get_similar_entries(entry: dict[str, Any]) -> list[Any]:
         return [similar]
     return similar if isinstance(similar, list) else []
 
-def extract_listing_data(listing: dict[str, Any]) -> NewListing:
-    modified_at = listing.get("@modification")
-    created_at = listing.get("@creation")
+def _parse_date(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
 
-    if not modified_at:
-        raise ValueError(f"@modification not found in listing data: {listing}")
-    if not created_at:
-        raise ValueError(f"@creation not found in listing data: {listing}")
+def extract_listing_data(listing: dict[str, Any]) -> NewListing:
+    """One listing from one entry.
+
+    Without dates on the page, `created_at` falls back to the moment we first
+    saw the listing (the database fills it in on insert and never overwrites
+    it), and `modified_at` stays empty — the upsert keeps whatever is stored.
+    The consequence is that an edit on immoscout no longer triggers a re-scrape;
+    see RESCRAPE_ON_MODIFIED_ONLY in scrape/immoscout.py.
+    """
+    external_id = listing_id(listing)
+    if external_id is None:
+        raise ValueError(f"No listing id in entry: {sorted(listing)}")
 
     return NewListing(
-        external_id=listing["@id"],
-        created_at=datetime.fromisoformat(created_at),
-        modified_at=datetime.fromisoformat(modified_at),
+        external_id=external_id,
+        created_at=_parse_date(listing.get("@creation")),
+        modified_at=_parse_date(listing.get("@modification")),
         source=ListingSource.IMMOBILIENSCOUT24,
     )
 
@@ -175,27 +198,27 @@ class ImmoscoutFinder(BaseFinder):
                 continue
             listings.append(extract_listing_data(entry))
 
-            # The same guard as above. This branch used to check "@id" alone, so
-            # a similar object without @creation reached extract_listing_data,
-            # raised, and cost the whole category its page 1.
+            # The same guard as above, so one odd similar object can never cost
+            # the whole category its page 1.
             for similar_entry in get_similar_entries(entry):
                 if not has_listing_keys(similar_entry):
                     skipped += 1
                     continue
                 listings.append(extract_listing_data(similar_entry))
 
-        # Nothing parsed. That is either the end of the dated result set or a
-        # renamed field, and the two must not be confused: one is the crawl
-        # finishing, the other is the crawl silently losing everything.
+        # Nothing parsed. That is either the end of the result set or a renamed
+        # field, and the two must not be confused: one is the crawl finishing,
+        # the other is the crawl silently losing everything.
         #
-        # Undated-but-intact across the whole page says tail. BaseFinder decides
-        # whether to believe it — it wants three such pages in a row and real
-        # depth first, because a renamed `@creation` would make page 1 look
-        # exactly like this.
-        if not listings and result_entries and all(is_undated_entry(e) for e in result_entries):
+        # A page made entirely of intact exchange flats and drafts says tail:
+        # they are offers we do not store, and they sort behind the rest.
+        # BaseFinder decides whether to believe it — it wants three such pages
+        # in a row and real depth first, because a renamed id field must never
+        # pass as "the category ended on page 1".
+        if not listings and result_entries and all(is_unstored_entry(e) for e in result_entries):
             raise ResultTailReachedError(
                 "resultlistEntry",
-                f"all {len(result_entries)} entries intact but undated ({tail_markers(result_entries)})",
+                f"all {len(result_entries)} entries intact but not stored ({tail_markers(result_entries)})",
             )
 
         # Skipping a stray entry is routine; skipping every one of them is a
@@ -204,13 +227,15 @@ class ImmoscoutFinder(BaseFinder):
         if not listings:
             raise StructureChangedError(
                 "resultlistEntry",
-                f"{len(result_entries)} entries on the page, none carrying {sorted(REQUIRED_LISTING_KEYS)}",
+                f"{len(result_entries)} entries on the page, none carrying a listing id "
+                f"(@id, resultlist.realEstate.@id or realEstateId)",
             )
         if skipped:
-            self.logger.warning(
-                f"Skipped {skipped} unparsable entries of {len(result_entries)} on the page "
-                f"(missing {sorted(REQUIRED_LISTING_KEYS)}) — a rising share is the warning "
-                f"before it reaches all of them."
+            self.logger.info(
+                f"Skipped {skipped} of {len(result_entries)} entries on the page "
+                f"({tail_markers(result_entries)}) — exchange flats and drafts are "
+                f"expected; a rising share of 'untagged' is the warning before a "
+                f"renamed id reaches all of them."
             )
 
         return listings
