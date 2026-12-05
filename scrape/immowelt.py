@@ -48,6 +48,15 @@ class ImmoweltScraper(BaseScraper):
     # false alarms: 289 photo-less prefab-house ads from one agency (2026-11-01)
     # turned every run red for two days.
     NO_IMAGE_STREAK_TO_ABORT = None
+    # Since 2026-12-04 DataDome refuses every cold exposé request, from any
+    # address (runner, VPS, residential proxy); a browser that came in through
+    # the home page, a search and a click on a result is let through.
+    WARM_SESSION_URLS = [
+        BASE_URL + "/",
+        BASE_URL + "/classified-search?distributionTypes=Buy&estateTypes=House"
+                   "&locations=AD08DE8634&order=DateDesc",
+    ]
+    WARM_SESSION_CLICK = 'a[href*="/expose/"]'
 
     def __init__(self):
         method = config.scrape.immowelt.method

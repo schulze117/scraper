@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 from lib.config import env_get, get_config
 from lib.database import Database
 from lib.exceptions import BotDetectedError, FetchNetworkError, InactiveListingError
+from lib.fetch._session import WarmBrowserSession
 from lib.fetch.fetcher import Fetcher
 from lib.logger import get_logger
 from lib.models import ListingSource, NextListingModel
@@ -102,12 +103,24 @@ class BaseScraper(ABC):
     # proves every empty gallery itself, so a streak says nothing more.
     NO_IMAGE_STREAK_TO_ABORT: int | None = 20
 
+    # Pages a browser opens before its first listing, and the link it then
+    # clicks, for a portal that refuses cold detail-page requests. Set, the run
+    # keeps one browser open across listings (lib/fetch/_session.py) instead of
+    # a fresh one per fetch. Sequential runs only.
+    WARM_SESSION_URLS: list[str] | None = None
+    WARM_SESSION_CLICK: str | None = None
+
     def __init__(self, source: ListingSource, method: str, proxy_url: str | None):
         self.source = source
         self.config = get_config()
         self.logger = get_logger(self.__class__.__name__)
         self.db = Database()
-        self.fetcher = Fetcher(method=method, proxy_url=proxy_url)
+        if self.WARM_SESSION_URLS:
+            self.fetcher = WarmBrowserSession(
+                self.WARM_SESSION_URLS, self.WARM_SESSION_CLICK, proxy_url=proxy_url
+            )
+        else:
+            self.fetcher = Fetcher(method=method, proxy_url=proxy_url)
         method_config = getattr(self.config, method)
         self.max_workers = method_config.max_workers
         # Consecutive blocks, reset by any successful fetch. Touched from several
@@ -138,6 +151,14 @@ class BaseScraper(ABC):
         return max(0.0, minutes) * 60.0
 
     def run(self):
+        try:
+            self._run()
+        finally:
+            close = getattr(self.fetcher, "close", None)
+            if close:
+                close()
+
+    def _run(self):
         """
         Main strategy:
         1. Fetch a batch of unscraped listings from the DB
