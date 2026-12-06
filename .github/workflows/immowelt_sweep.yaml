@@ -131,7 +131,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: slice-${{ strategy.job-index }}
+          # The attempt in the name, so `gh run rerun --failed` adds a result
+          # instead of colliding with the failed one; finish keeps the newest.
+          name: slice-${{ strategy.job-index }}-${{ github.run_attempt }}
           path: result.json
           if-no-files-found: ignore
 
@@ -179,5 +181,8 @@ jobs:
       - name: Close the sweep record
         run: |
           mkdir -p flat
-          i=0; for f in results/*/result.json; do [ -f "$f" ] && cp "$f" "flat/$((i++)).json"; done
+          # results/slice-<index>-<attempt>; a later attempt overwrites the earlier one.
+          for d in $(ls -d results/slice-* 2>/dev/null | sort -V); do
+            b=${d#results/slice-}; [ -f "$d/result.json" ] && cp "$d/result.json" "flat/${b%-*}.json"
+          done
           python -m find.shards finish --plan plan.json --results flat
