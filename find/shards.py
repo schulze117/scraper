@@ -43,6 +43,7 @@ meet it on their first page and stop after three.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import sys
 from pathlib import Path
@@ -76,6 +77,10 @@ def _finder(portal: str, categories: set[str]) -> BaseFinder:
     # immowelt: each slice has its own IP, and the home proxy is exactly what
     # this replaces. immoscout: already on the proxy, there is nothing behind it.
     finder.PROXY_FALLBACK_IN_SWEEP = False
+    # immowelt keeps one warmed-up browser per slice; close it on the way out.
+    close = getattr(finder.fetcher, "close", None)
+    if close:
+        atexit.register(close)
     return finder
 
 

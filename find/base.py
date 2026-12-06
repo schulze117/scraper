@@ -5,6 +5,7 @@ import threading
 from abc import ABC, abstractmethod
 from bs4 import BeautifulSoup
 from lib.logger import get_logger
+from lib.fetch._session import WarmBrowserSession
 from lib.fetch.fetcher import Fetcher
 from lib.database import Database
 from lib.config import get_config, proxy_url_for
@@ -65,6 +66,11 @@ class BaseFinder(ABC):
     # been walled does not come back within the run. Sweep mode only; the
     # incremental finder stays on whatever it started with.
     PROXY_FALLBACK_IN_SWEEP: bool = False
+    # When set, the whole run goes through one browser warmed up on these pages
+    # (lib/fetch/_session.py) instead of a fresh one per page. Requires the
+    # sequential paths: CONCURRENT_LOCATIONS off and STOP_WHEN_NO_NEW or sweep.
+    WARM_SESSION_URLS: list[str] | None = None
+    WARM_SESSION_CLICK: str | None = None
 
     def __init__(self, method: str, proxy_url: str | None):
         self.config = get_config()
@@ -96,7 +102,11 @@ class BaseFinder(ABC):
         self._tally_lock = threading.Lock()
         self.db = Database()
         self.method = method
-        self.fetcher = Fetcher(method=method, proxy_url=proxy_url)
+        if self.WARM_SESSION_URLS:
+            self.fetcher = WarmBrowserSession(
+                self.WARM_SESSION_URLS, self.WARM_SESSION_CLICK, proxy_url=proxy_url)
+        else:
+            self.fetcher = Fetcher(method=method, proxy_url=proxy_url)
         # get worker based on method and config 
         # get max_workers based on method and config
         method_config = getattr(self.config, method)
@@ -597,3 +607,7 @@ def run_finder(finder_cls: type[BaseFinder], argv: list[str] | None = None) -> N
     except FinderFailedError as exc:
         finder.logger.error(str(exc))
         sys.exit(1)
+    finally:
+        close = getattr(finder.fetcher, "close", None)
+        if close:
+            close()

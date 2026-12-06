@@ -9,6 +9,7 @@ from lib.logger import get_logger
 from lib.config import get_config, resolve_proxy
 from lib.exceptions import ElementNotFoundError, NotBeautifulSoupError, StructureChangedError
 from lib.models import IMMOWELT_SEARCH_CATEGORIES, ListingSource, NewListing
+from scrape.immowelt import ImmoweltScraper
 from .base import BaseFinder, run_finder
 
 config = get_config()
@@ -48,6 +49,13 @@ class ImmoweltFinder(BaseFinder):
     # is split over many runners instead, each slice short enough to finish
     # before DataDome's wall -- see find/shards.py.
     PROXY_FALLBACK_IN_SWEEP = False
+    # A fresh browser per page was walled after ~27 search pages (2026-12-03 to
+    # 12-06); the scraper's warmed-up browser, kept for the whole run, is not.
+    WARM_SESSION_URLS = ImmoweltScraper.WARM_SESSION_URLS
+    WARM_SESSION_CLICK = ImmoweltScraper.WARM_SESSION_CLICK
+    # Part of the page state, also on a search without hits; the warm session
+    # waits for it and reads its absence as a block.
+    READY_MARKER = "classified-serp-init-data"
 
     def __init__(self):
         method = config.find.immowelt.method
