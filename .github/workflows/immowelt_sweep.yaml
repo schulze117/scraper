@@ -15,6 +15,8 @@ name: Run Immowelt Sweep
 #   plan    opens the sweep_run row, reads page 1 of every category/location and
 #           cuts the rest into slices
 #   sweep   one job per slice, in parallel
+#   replan  lists the slices that did not report complete
+#   retry   one more job per such slice, on a fresh runner
 #   finish  closes the row: complete only if page 1 and every slice were read
 #
 # A sweep that misses anything records complete=false and reconcile.py then does
@@ -122,6 +124,9 @@ jobs:
           echo "DATABASE__PASSWORD=${{ secrets.DATABASE__PASSWORD }}" >> .env
           echo "DATABASE__PORT=${{ secrets.DATABASE__PORT }}" >> .env
       - name: Sweep ${{ matrix.category }}/${{ matrix.location }} pages ${{ matrix.first }}-${{ matrix.last }}
+        # A failed slice gets a second runner in `retry`; finish decides the
+        # run's colour.
+        continue-on-error: true
         run: >
           python -m find.shards shard --portal immowelt
           --category ${{ matrix.category }} --location ${{ matrix.location }}
@@ -137,8 +142,97 @@ jobs:
           path: result.json
           if-no-files-found: ignore
 
-  finish:
+  # Slices that did not report complete -- mostly a runner whose IP immowelt
+  # had walled before the first page (2 of 19 on 2026-12-06) -- get one more
+  # go on fresh runners. Reads only the artifacts, no database.
+  replan:
     needs: [plan, sweep]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.replan.outputs.matrix }}
+      count: ${{ steps.replan.outputs.count }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: slice-*
+          path: results
+      - name: Slices to retry
+        id: replan
+        run: |
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import glob, json
+          plan = json.load(open("plan.json"))
+          done = set()
+          for f in glob.glob("results/*/result.json"):
+              r = json.load(open(f))
+              if r.get("complete"):
+                  done.add((r["category"], r["location"], r["first"]))
+          todo = [s for s in plan["shards"] if (s["category"], s["location"], s["first"]) not in done]
+          print("matrix=" + json.dumps(todo, separators=(",", ":")))
+          print("count=%d" % len(todo))
+          PY
+
+  retry:
+    needs: replan
+    if: needs.replan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # Leaves room under GitHub's 20 concurrent jobs for the finders and
+      # scrapers of this repo.
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.replan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          hostname: gha-immowelt-sweep-retry-${{ strategy.job-index }}
+      - name: Create config.json
+        env:
+          CONFIG_JSON_CONTENT: ${{ vars.CONFIG_FILE }}
+        run: echo "$CONFIG_JSON_CONTENT" > config.json
+      - name: Create .env file
+        run: |
+          echo "DATABASE__USER=${{ secrets.DATABASE__USER }}" >> .env
+          echo "DATABASE__HOST=${{ secrets.DATABASE__HOST }}" >> .env
+          echo "DATABASE__NAME=${{ secrets.DATABASE__NAME }}" >> .env
+          echo "DATABASE__PASSWORD=${{ secrets.DATABASE__PASSWORD }}" >> .env
+          echo "DATABASE__PORT=${{ secrets.DATABASE__PORT }}" >> .env
+      - name: Sweep ${{ matrix.category }}/${{ matrix.location }} pages ${{ matrix.first }}-${{ matrix.last }}
+        run: >
+          python -m find.shards shard --portal immowelt
+          --category ${{ matrix.category }} --location ${{ matrix.location }}
+          --first ${{ matrix.first }} --last ${{ matrix.last }}
+          ${{ matrix.open_end && '--open-end' || '' }}
+          --out result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retry-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: result.json
+          if-no-files-found: ignore
+
+  finish:
+    needs: [plan, sweep, replan, retry]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -178,11 +272,19 @@ jobs:
         with:
           pattern: slice-*
           path: results
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: retry-*
+          path: results
       - name: Close the sweep record
         run: |
           mkdir -p flat
-          # results/slice-<index>-<attempt>; a later attempt overwrites the earlier one.
-          for d in $(ls -d results/slice-* 2>/dev/null | sort -V); do
-            b=${d#results/slice-}; [ -f "$d/result.json" ] && cp "$d/result.json" "flat/${b%-*}.json"
+          # results/{slice,retry}-<index>-<attempt>; a later attempt overwrites the
+          # earlier one. finish reads flat/ sorted and the last result per slice
+          # wins, so slices go to 1-*, retries to 2-*.
+          for d in $(ls -d results/slice-* results/retry-* 2>/dev/null | sort -V); do
+            b=$(basename "$d"); n=${b#*-}; p=1; [ "${b%%-*}" = retry ] && p=2
+            [ -f "$d/result.json" ] && cp "$d/result.json" "flat/$p-${n%-*}.json"
           done
           python -m find.shards finish --plan plan.json --results flat
