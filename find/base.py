@@ -10,7 +10,12 @@ from lib.fetch.fetcher import Fetcher
 from lib.database import Database
 from lib.config import get_config, proxy_url_for
 from lib.models import ListingSource
-from lib.exceptions import BotDetectedError, FinderFailedError, ResultTailReachedError
+from lib.exceptions import (
+    BotDetectedError,
+    FinderFailedError,
+    OrphanPageError,
+    ResultTailReachedError,
+)
 
 
 class BaseFinder(ABC):
@@ -66,6 +71,9 @@ class BaseFinder(ABC):
     # been walled does not come back within the run. Sweep mode only; the
     # incremental finder stays on whatever it started with.
     PROXY_FALLBACK_IN_SWEEP: bool = False
+    # Entries on a full results page; a page this full is never the last one's
+    # leftovers. 0 for portals that never raise OrphanPageError.
+    FULL_PAGE_ENTRIES: int = 0
     # When set, the whole run goes through one browser warmed up on these pages
     # (lib/fetch/_session.py) instead of a fresh one per page. Requires the
     # sequential paths: CONCURRENT_LOCATIONS off and STOP_WHEN_NO_NEW or sweep.
@@ -482,6 +490,14 @@ class BaseFinder(ABC):
             self.logger.info(f"Tail page {page} for {location}: {e}")
             return 0, None, True
 
+        except OrphanPageError as e:
+            if not self._is_orphan_last_page(soup, page, e.ids):
+                return self._fail_page(category, location, page, url, e)
+            self.logger.info(f"Last page {page} holds only {e.ids} ids without data — end of the results.")
+            with self._tally_lock:
+                self._pages_ok += 1
+            return page, 0, False
+
         except BotDetectedError as e:
             # The blocked attempt is not counted: the page gets a clean second
             # try through the proxy. The switch happens once, so this recursion
@@ -492,6 +508,19 @@ class BaseFinder(ABC):
 
         except Exception as e:
             return self._fail_page(category, location, page, url, e)
+
+    def _is_orphan_last_page(self, soup: BeautifulSoup, page: int, ids: int) -> bool:
+        """Is a page of ids without data the end of the results, not a renamed key?
+
+        Only on the last page the pagination knows, only when it is not full, and
+        only after this run has read a real page: a renamed key empties every
+        page, so such a run never gets there.
+        """
+        try:
+            last = self.get_pages_count(soup)
+        except Exception:
+            return False
+        return page > 1 and page == last and ids < self.FULL_PAGE_ENTRIES and self._pages_ok > 0
 
     def _fail_page(self, category, location, page, url, error) -> tuple[int, None, bool]:
         self.logger.error(f"Failed page {page} for {location} (URL: {url}): {error}")

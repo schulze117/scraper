@@ -7,7 +7,12 @@ from lzstring import LZString
 
 from lib.logger import get_logger
 from lib.config import get_config, resolve_proxy
-from lib.exceptions import ElementNotFoundError, NotBeautifulSoupError, StructureChangedError
+from lib.exceptions import (
+    ElementNotFoundError,
+    NotBeautifulSoupError,
+    OrphanPageError,
+    StructureChangedError,
+)
 from lib.models import IMMOWELT_SEARCH_CATEGORIES, ListingSource, NewListing
 from scrape.immowelt import ImmoweltScraper
 from .base import BaseFinder, run_finder
@@ -100,10 +105,11 @@ class ImmoweltFinder(BaseFinder):
         Empty is still a real answer: a search without hits carries
         `classifiedsData: {}`. It is believed only while `classifieds`, the
         page's own list of ids, is empty too -- ids without data means the data
-        moved. The two do not match one to one: the last page of HAUS_KAUFEN
-        listed 17 ids for 16 entries on 2026-09-24. So a last page holding
-        nothing but such an orphan trips this falsely, which costs one sweep its
-        `complete`; the silent version costs the whole crawl.
+        moved. The exception is the last page: a few ids at the end of every
+        category have no data, and when they spill onto a page of their own that
+        page holds nothing else (3-12 ids, every flat sweep but one from
+        2026-12-15 to 12-26). OrphanPageError leaves that call to
+        process_page_strategy, which knows the page number.
         """
         page_props = self.get_json_data(soup).get("pageProps")
         if not isinstance(page_props, dict):
@@ -112,10 +118,7 @@ class ImmoweltFinder(BaseFinder):
         if not isinstance(entries, dict):
             raise StructureChangedError("pageProps.classifiedsData", f"missing or not a dict ({type(entries).__name__})")
         if not entries and page_props.get("classifieds"):
-            raise StructureChangedError(
-                "pageProps.classifiedsData",
-                f"empty, but `classifieds` lists {len(page_props['classifieds'])} ids for this page",
-            )
+            raise OrphanPageError("pageProps.classifiedsData", len(page_props["classifieds"]))
         return entries
 
     def get_listings(self, soup: BeautifulSoup) -> list[NewListing]:

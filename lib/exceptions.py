@@ -49,6 +49,21 @@ class StructureChangedError(ScrapeError):
         self.detail = detail
 
 
+class OrphanPageError(StructureChangedError):
+    """A result page that lists ids but carries no data for any of them.
+
+    Two causes, and only the page number tells them apart. On the last page it
+    is the end of the results: immowelt still counts a few listings it no longer
+    has data for, and they sort last. Anywhere else the data moved to another
+    key. Whoever catches this decides; uncaught it is a StructureChangedError
+    and fails the page.
+    """
+
+    def __init__(self, item_name: str, ids: int):
+        super().__init__(item_name, f"empty, but the page lists {ids} ids")
+        self.ids = ids
+
+
 class ResultTailReachedError(ScrapeError):
     """Raised when a result page holds only well-formed but *undated* entries.
 

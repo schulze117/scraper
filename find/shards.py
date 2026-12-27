@@ -21,6 +21,9 @@ Three steps, one `sweep_run` row:
           the page count -- and cuts pages 2..N into slices.
   shard   walks one slice, retries its failed pages once, and writes a small JSON
           result. Exit 3 when the slice is incomplete.
+  Both plan and shard first try one page and exit 5 when immowelt refuses the
+  runner's IP from the start (about one runner in twelve, 2026-12). Nothing on
+  that runner can succeed, and the workflow gives the work to another one.
   finish  adds plan and slices up and closes the row. `complete` only when page
           1 was read everywhere and every planned slice up to the end of the
           dated results came back complete -- a slice that never reported counts
@@ -52,6 +55,7 @@ from find.base import BaseFinder
 from find.immoscout import ImmoscoutFinder
 from find.immowelt import ImmoweltFinder
 from lib.database import Database
+from lib.exceptions import BotDetectedError
 from lib.logger import get_logger
 
 FINDERS: dict[str, type[BaseFinder]] = {
@@ -65,6 +69,9 @@ FINDERS: dict[str, type[BaseFinder]] = {
 #   immoscout  about 100 x 26 s, so 45-60 min, far inside the slice's job limit
 #              even with a run of stalled fetches.
 SHARD_PAGES = {"immowelt": 15, "immoscout": 100}
+
+# The runner's IP is walled: not one page came through. See _runner_walled.
+EXIT_WALLED = 5
 
 logger = get_logger("shards")
 
@@ -84,6 +91,26 @@ def _finder(portal: str, categories: set[str]) -> BaseFinder:
     return finder
 
 
+def _runner_walled(finder: BaseFinder, category, location, page: int) -> bool:
+    """Does the portal refuse this runner before it has read anything?
+
+    Only for the warm-session portal. The session already tries three browsers
+    per fetch, so one refused page is the verdict; without this check a walled
+    runner spent 17 minutes failing ten pages twice.
+    """
+    if not finder.WARM_SESSION_URLS:
+        return False
+    try:
+        finder.fetch_html(finder.build_url(category, location, page))
+    except BotDetectedError as e:
+        logger.error(f"This runner is walled, giving up at once: {e}")
+        return True
+    except Exception as e:
+        # Anything else is the page's problem; the normal path retries it.
+        logger.warning(f"Trial fetch failed: {e}")
+    return False
+
+
 def _categories(arg: str) -> set[str]:
     return {c.strip().upper() for c in arg.split(",") if c.strip()}
 
@@ -92,6 +119,9 @@ def plan(args) -> int:
     finder = _finder(args.portal, _categories(args.category))
     shard_pages = args.shard_pages or SHARD_PAGES[args.portal]
     categories = finder.select_categories()
+    # Before the row is opened, so a walled runner leaves no half-open sweep.
+    if _runner_walled(finder, categories[0][1], finder.get_locations()[0], 1):
+        return EXIT_WALLED
     run_id = finder.db.start_sweep_run(finder.SOURCE, sorted(n.value for n, _ in categories))
 
     shards: list[dict] = []
@@ -138,6 +168,15 @@ def shard(args) -> int:
     finder = _finder(args.portal, {args.category.upper()})
     (name, category), = finder.select_categories()
     location = finder.get_locations()[args.location]
+
+    if _runner_walled(finder, category, location, args.first):
+        Path(args.out).write_text(json.dumps({
+            "slice": f"{name.value}/{args.location} {args.first}-{args.last}",
+            "category": name.value, "location": args.location, "first": args.first,
+            "dated_pages": 0, "tail_at": None, "pages_ok": 0, "pages_failed": 0,
+            "complete": False, "detail": ["runner walled"],
+        }, indent=1))
+        return EXIT_WALLED
 
     page, last = args.first, args.last
     failures = 0
