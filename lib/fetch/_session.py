@@ -69,6 +69,12 @@ class WarmBrowserSession:
         if self.click_selector:
             links = sb.cdp.find_elements(self.click_selector)
             if links:
+                # Not a leftover: since 2026-12-26 DataDome refuses every exposé
+                # unless the result links' DOM properties were read before the
+                # click. 0 of 14 runners got through without, 9 of 9 with it, and
+                # waiting instead does not help (2026-12-27).
+                for link in links:
+                    link.get_attribute("href")
                 links[0].click()
                 sb.sleep(SETTLE_WAIT + 3)
             else:
