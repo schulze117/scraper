@@ -26,7 +26,7 @@ concurrency:
 # (exit 42, 5 of 12 scrapes on 2026-12-28) hands over to the next, up to twice.
 # Only the third refusal ends the run red.
 jobs:
-  run_1:
+  run-1:
     runs-on: ubuntu-latest
 
     # Backstop only — see immoscout_scrape.yaml, including why this has to stay
@@ -93,16 +93,16 @@ jobs:
         run: |
           code=0
           python -m scrape.immowelt || code=$?
-          if [ "$code" = 42 ] && [ "$GITHUB_JOB" != run_3 ]; then
+          if [ "$code" = 42 ] && [ "$GITHUB_JOB" != run-3 ]; then
             echo "walled=true" >> "$GITHUB_OUTPUT"
             echo "::warning::This runner is walled, the next job takes over."
             exit 0
           fi
           exit "$code"
 
-  run_2:
-    needs: run_1
-    if: needs.run_1.outputs.walled == 'true'
+  run-2:
+    needs: run-1
+    if: needs.run-1.outputs.walled == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 325
     env:
@@ -111,9 +111,9 @@ jobs:
       walled: ${{ steps.run.outputs.walled }}
     steps: *steps
 
-  run_3:
-    needs: run_2
-    if: needs.run_2.outputs.walled == 'true'
+  run-3:
+    needs: run-2
+    if: needs.run-2.outputs.walled == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 325
     env:

@@ -15,7 +15,7 @@ name: Run Immowelt Sweep
 #   plan    opens the sweep_run row, reads page 1 of every category/location and
 #           cuts the rest into slices
 #   sweep   one job per slice, in parallel
-#   plan_2  the same again on another runner, when immowelt refused the first
+#   plan-2  the same again on another runner, when immowelt refused the first
 #   replan  lists the slices that did not report complete
 #   retry   one more job per such slice, on a fresh runner
 #   replan_2, retry_2   the same once more
@@ -85,7 +85,7 @@ jobs:
           echo "DATABASE__PORT=${{ secrets.DATABASE__PORT }}" >> .env
       - name: Plan ${{ inputs.category }}
         id: plan
-        # The first runner may be walled; plan_2 then takes over, and only its
+        # The first runner may be walled; plan-2 then takes over, and only its
         # failure ends the run red.
         continue-on-error: ${{ github.job == 'plan' }}
         run: |
@@ -97,7 +97,7 @@ jobs:
           name: plan
           path: plan.json
 
-  plan_2:
+  plan-2:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.count == '' }}
     runs-on: ubuntu-latest
@@ -108,8 +108,8 @@ jobs:
     steps: *plan_steps
 
   sweep:
-    needs: [plan, plan_2]
-    if: ${{ !cancelled() && (needs.plan.outputs.count || needs.plan_2.outputs.count || '0') != '0' }}
+    needs: [plan, plan-2]
+    if: ${{ !cancelled() && (needs.plan.outputs.count || needs.plan-2.outputs.count || '0') != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -120,7 +120,7 @@ jobs:
       # scrapers of this repo.
       max-parallel: 10
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix || needs.plan_2.outputs.matrix) }}
+        include: ${{ fromJSON(needs.plan.outputs.matrix || needs.plan-2.outputs.matrix) }}
     steps: &slice_steps
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -171,8 +171,8 @@ jobs:
   # had walled before the first page -- go to fresh runners, twice if need be.
   # Reads only the artifacts, no database.
   replan:
-    needs: [plan, plan_2, sweep]
-    if: ${{ !cancelled() && (needs.plan.outputs.count || needs.plan_2.outputs.count || '0') != '0' }}
+    needs: [plan, plan-2, sweep]
+    if: ${{ !cancelled() && (needs.plan.outputs.count || needs.plan-2.outputs.count || '0') != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -242,8 +242,8 @@ jobs:
     steps: *slice_steps
 
   finish:
-    needs: [plan, plan_2, sweep, retry, retry_2]
-    if: ${{ !cancelled() && (needs.plan.outputs.count || needs.plan_2.outputs.count) != '' }}
+    needs: [plan, plan-2, sweep, retry, retry_2]
+    if: ${{ !cancelled() && (needs.plan.outputs.count || needs.plan-2.outputs.count) != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
