@@ -57,6 +57,25 @@ SET_NEW_LISTING_DATA_SQL: Composed = SQL(
     ),
 )
 
+# immoscout names no modification date any more, but it shows the price. Compared
+# with what the last scrape stored, so a re-scrape settles it. Whole euros,
+# because the results page rounds. The three days cap the cost if a listing ever
+# shows two different prices for good: one scrape per sweep round, not a loop.
+MARK_PRICE_CHANGES_SQL = """
+    UPDATE fixnflip_v2.property p
+    SET modified_at = now()
+    FROM unnest(%(external_ids)s::text[], %(prices)s::numeric[]) AS seen(external_id, price),
+         fixnflip_v2.raw_data r, fixnflip_v2.system s
+    WHERE p.external_id = seen.external_id
+      AND p.source::text = %(source)s
+      AND r.property_id = p.id
+      AND s.property_id = p.id
+      AND s.last_scraped_at < now() - interval '3 days'
+      AND (p.modified_at IS NULL OR p.modified_at <= s.last_scraped_at)
+      AND r.json->>'propertyPrice' ~ '^[0-9]+([.][0-9]+)?$'
+      AND abs((r.json->>'propertyPrice')::numeric - seen.price) > 1
+"""
+
 SELECT_PROPERTY_IDS_SQL = SQL(
     """
     SELECT id, external_id
@@ -417,6 +436,19 @@ class Database:
                     for listing in listings
                 ],
             )
+
+            priced = [l for l in listings if l.price is not None]
+            if priced:
+                cursor.execute(
+                    MARK_PRICE_CHANGES_SQL,
+                    {
+                        "external_ids": [l.external_id for l in priced],
+                        "prices": [l.price for l in priced],
+                        "source": priced[0].source.value,
+                    },
+                )
+                if cursor.rowcount:
+                    self.logger.info(f"{cursor.rowcount} listings changed their price, marked for a re-scrape")
 
             self.logger.debug(f"Selecting property IDs")
 

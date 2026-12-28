@@ -23,8 +23,8 @@ class ImmoscoutScraper(BaseScraper):
     BASE_URL = "https://www.immobilienscout24.de"
 
     # Only re-scrape when the listing has been modified since last scrape.
-    # Since 2026-12-01 the result list carries no `@modification`, so the finder
-    # no longer learns of edits and this scrapes each listing once. Switching it
+    # Since 2026-12-01 the result list carries no `@modification`; the finder sets
+    # modified_at itself when the listed price changed. Switching this
     # off would re-scrape all active listings every 12 h through the one proxy.
     RESCRAPE_ON_MODIFIED_ONLY = True
     # One browser at a time — serial is gentler on the single residential proxy

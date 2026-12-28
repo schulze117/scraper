@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime
 from typing import Any
 from bs4 import BeautifulSoup, Tag
@@ -92,14 +93,33 @@ def _parse_date(value: Any) -> datetime | None:
     except ValueError:
         return None
 
+# "1.490.000 €", "883,50 €". Anything else ("ab 300.000 €", a range, "Preis auf
+# Anfrage") is no single price and must not count as one.
+_PRICE = re.compile(r"(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d{1,2}))?\s*€")
+PRICE_KEYS = ("purchasePrice", "baseRent")
+
+def listing_price(entry: dict[str, Any]) -> float | None:
+    """The price shown on the results page, or None. Never raises: it is a bonus
+    field, and the listing itself matters more."""
+    groups = entry.get("attributes")
+    for group in groups if isinstance(groups, list) else [groups]:
+        attributes = group.get("attribute") if isinstance(group, dict) else None
+        for attribute in attributes if isinstance(attributes, list) else [attributes]:
+            if isinstance(attribute, dict) and attribute.get("key") in PRICE_KEYS:
+                match = _PRICE.fullmatch(str(attribute.get("value")).strip())
+                if match:
+                    return float(match[1].replace(".", "") + "." + (match[2] or "0"))
+    return None
+
 def extract_listing_data(listing: dict[str, Any]) -> NewListing:
     """One listing from one entry.
 
     Without dates on the page, `created_at` falls back to the moment we first
     saw the listing (the database fills it in on insert and never overwrites
     it), and `modified_at` stays empty — the upsert keeps whatever is stored.
-    The consequence is that an edit on immoscout no longer triggers a re-scrape;
-    see RESCRAPE_ON_MODIFIED_ONLY in scrape/immoscout.py.
+    What still tells us of an edit is the price: where it differs from the one
+    we scraped, the database sets `modified_at` and the listing is scraped again
+    (MARK_PRICE_CHANGES_SQL). Edits that leave the price alone go unnoticed.
     """
     external_id = listing_id(listing)
     if external_id is None:
@@ -110,6 +130,7 @@ def extract_listing_data(listing: dict[str, Any]) -> NewListing:
         created_at=_parse_date(listing.get("@creation")),
         modified_at=_parse_date(listing.get("@modification")),
         source=ListingSource.IMMOBILIENSCOUT24,
+        price=listing_price(listing),
     )
 
 class ImmoscoutFinder(BaseFinder):

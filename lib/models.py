@@ -78,3 +78,5 @@ class NewListing(BaseModel):
     source: ListingSource
     modified_at: datetime | None = None
     created_at: datetime | None = None
+    # The price on the results page, only where it doubles as the change signal.
+    price: float | None = None
