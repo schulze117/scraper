@@ -17,6 +17,10 @@ from lib.exceptions import (
     ResultTailReachedError,
 )
 
+# The portal refuses this runner's IP and nothing was read; the workflow hands
+# the run to another runner. The scrapers exit with the same code.
+EXIT_WALLED = 42
+
 
 class BaseFinder(ABC):
     # Which portal this finder speaks for. Only the sweep record needs it -- the
@@ -122,6 +126,25 @@ class BaseFinder(ABC):
         
     def fetch_html(self, url: str) -> str:
         return self.fetcher.fetch(url, ready_marker=self.READY_MARKER)
+
+    def runner_walled(self, category, location, page: int = 1) -> bool:
+        """Does the portal refuse this runner before it has read anything?
+
+        Only for the warm-session portal. The session already tries three
+        browsers per fetch, so one refused page is the verdict; without this
+        check a walled runner spent 17-30 minutes failing page after page.
+        """
+        if not self.WARM_SESSION_URLS:
+            return False
+        try:
+            self.fetch_html(self.build_url(category, location, page))
+        except BotDetectedError as e:
+            self.logger.error(f"This runner is walled, giving up at once: {e}")
+            return True
+        except Exception as e:
+            # Anything else is the page's problem; the normal path retries it.
+            self.logger.warning(f"Trial fetch failed: {e}")
+        return False
 
     @property
     def is_exhaustive(self) -> bool:
@@ -629,6 +652,8 @@ def run_finder(finder_cls: type[BaseFinder], argv: list[str] | None = None) -> N
         finder.logger.info("Sweep mode: crawling every page (no early stop, no page cap).")
 
     try:
+        if finder.runner_walled(finder.select_categories()[0][1], finder.get_locations()[0]):
+            sys.exit(EXIT_WALLED)
         finder.run()
     except ValueError as exc:
         finder.logger.error(str(exc))

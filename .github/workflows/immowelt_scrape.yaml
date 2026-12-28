@@ -22,8 +22,11 @@ concurrency:
   group: immowelt-scrape
   cancel-in-progress: false
 
+# Three jobs, normally one: a runner whose IP immowelt refuses from the start
+# (exit 42, 5 of 12 scrapes on 2026-12-28) hands over to the next, up to twice.
+# Only the third refusal ends the run red.
 jobs:
-  run-script:
+  run_1:
     runs-on: ubuntu-latest
 
     # Backstop only — see immoscout_scrape.yaml, including why this has to stay
@@ -40,7 +43,10 @@ jobs:
     env:
       SCRAPE_TIME_BUDGET_MIN: ${{ inputs.time_budget_min }}
 
-    steps:
+    outputs:
+      walled: ${{ steps.run.outputs.walled }}
+
+    steps: &steps
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -68,7 +74,7 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
-          hostname: gha-immowelt-scrape
+          hostname: gha-immowelt-scrape-${{ github.job }}
 
       - name: Create .env file
         run: |
@@ -81,7 +87,37 @@ jobs:
 
       # A wall after at least one answered fetch ends the run green -- it is the
       # ordinary end of most runs (WALL_AFTER_FETCHES_ENDS_GREEN). Only a wall
-      # before any answer exits 42 and ends red. No re-dispatch: the next
-      # two-hourly slot starts on a fresh runner with a fresh IP.
+      # before any answer exits 42, and that is what the next job is for.
       - name: Run Immowelt Scraper
-        run: python -m scrape.immowelt
+        id: run
+        run: |
+          code=0
+          python -m scrape.immowelt || code=$?
+          if [ "$code" = 42 ] && [ "$GITHUB_JOB" != run_3 ]; then
+            echo "walled=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::This runner is walled, the next job takes over."
+            exit 0
+          fi
+          exit "$code"
+
+  run_2:
+    needs: run_1
+    if: needs.run_1.outputs.walled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 325
+    env:
+      SCRAPE_TIME_BUDGET_MIN: ${{ inputs.time_budget_min }}
+    outputs:
+      walled: ${{ steps.run.outputs.walled }}
+    steps: *steps
+
+  run_3:
+    needs: run_2
+    if: needs.run_2.outputs.walled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 325
+    env:
+      SCRAPE_TIME_BUDGET_MIN: ${{ inputs.time_budget_min }}
+    outputs:
+      walled: ${{ steps.run.outputs.walled }}
+    steps: *steps

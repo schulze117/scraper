@@ -8,11 +8,17 @@ on:
 permissions:
   contents: read
 
+# Three jobs, normally one: a runner whose IP immowelt refuses from the start
+# (exit 42, 5 of 12 scrapes on 2026-12-28) hands over to the next, up to twice.
+# Only the third refusal ends the run red.
 jobs:
-  run-script:
+  run_1:
     runs-on: ubuntu-latest
 
-    steps:
+    outputs:
+      walled: ${{ steps.run.outputs.walled }}
+
+    steps: &steps
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -40,7 +46,7 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
-          hostname: gha-immowelt-find
+          hostname: gha-immowelt-find-${{ github.job }}
 
       - name: Create .env file
         run: |
@@ -51,9 +57,32 @@ jobs:
           echo "DATABASE__PASSWORD=${{ secrets.DATABASE__PASSWORD }}" >> .env
           echo "DATABASE__PORT=${{ secrets.DATABASE__PORT }}" >> .env
 
-      # No retry-on-42 step, unlike immowelt_scrape.yaml. The finder never exits
-      # 42: a blocked page is a failed page, and a lost page 1 ends the run red
-      # with 1 (FinderFailedError). The step that used to sit here re-dispatched
-      # on an exit code nothing could produce.
+      # 42 only when the very first page is refused. A page lost later is a failed
+      # page, and a lost page 1 ends the run red with 1 (FinderFailedError).
       - name: Run Immowelt Finder
-        run: python -m find.immowelt
+        id: run
+        run: |
+          code=0
+          python -m find.immowelt || code=$?
+          if [ "$code" = 42 ] && [ "$GITHUB_JOB" != run_3 ]; then
+            echo "walled=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::This runner is walled, the next job takes over."
+            exit 0
+          fi
+          exit "$code"
+
+  run_2:
+    needs: run_1
+    if: needs.run_1.outputs.walled == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      walled: ${{ steps.run.outputs.walled }}
+    steps: *steps
+
+  run_3:
+    needs: run_2
+    if: needs.run_2.outputs.walled == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      walled: ${{ steps.run.outputs.walled }}
+    steps: *steps

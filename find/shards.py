@@ -55,7 +55,6 @@ from find.base import BaseFinder
 from find.immoscout import ImmoscoutFinder
 from find.immowelt import ImmoweltFinder
 from lib.database import Database
-from lib.exceptions import BotDetectedError
 from lib.logger import get_logger
 
 FINDERS: dict[str, type[BaseFinder]] = {
@@ -70,7 +69,7 @@ FINDERS: dict[str, type[BaseFinder]] = {
 #              even with a run of stalled fetches.
 SHARD_PAGES = {"immowelt": 15, "immoscout": 100}
 
-# The runner's IP is walled: not one page came through. See _runner_walled.
+# The runner's IP is walled: not one page came through. See BaseFinder.runner_walled.
 EXIT_WALLED = 5
 
 logger = get_logger("shards")
@@ -91,26 +90,6 @@ def _finder(portal: str, categories: set[str]) -> BaseFinder:
     return finder
 
 
-def _runner_walled(finder: BaseFinder, category, location, page: int) -> bool:
-    """Does the portal refuse this runner before it has read anything?
-
-    Only for the warm-session portal. The session already tries three browsers
-    per fetch, so one refused page is the verdict; without this check a walled
-    runner spent 17 minutes failing ten pages twice.
-    """
-    if not finder.WARM_SESSION_URLS:
-        return False
-    try:
-        finder.fetch_html(finder.build_url(category, location, page))
-    except BotDetectedError as e:
-        logger.error(f"This runner is walled, giving up at once: {e}")
-        return True
-    except Exception as e:
-        # Anything else is the page's problem; the normal path retries it.
-        logger.warning(f"Trial fetch failed: {e}")
-    return False
-
-
 def _categories(arg: str) -> set[str]:
     return {c.strip().upper() for c in arg.split(",") if c.strip()}
 
@@ -120,7 +99,7 @@ def plan(args) -> int:
     shard_pages = args.shard_pages or SHARD_PAGES[args.portal]
     categories = finder.select_categories()
     # Before the row is opened, so a walled runner leaves no half-open sweep.
-    if _runner_walled(finder, categories[0][1], finder.get_locations()[0], 1):
+    if finder.runner_walled(categories[0][1], finder.get_locations()[0], 1):
         return EXIT_WALLED
     run_id = finder.db.start_sweep_run(finder.SOURCE, sorted(n.value for n, _ in categories))
 
@@ -169,7 +148,7 @@ def shard(args) -> int:
     (name, category), = finder.select_categories()
     location = finder.get_locations()[args.location]
 
-    if _runner_walled(finder, category, location, args.first):
+    if finder.runner_walled(category, location, args.first):
         Path(args.out).write_text(json.dumps({
             "slice": f"{name.value}/{args.location} {args.first}-{args.last}",
             "category": name.value, "location": args.location, "first": args.first,
